@@ -107,6 +107,48 @@ func TestScopeInventoryCancellation(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
+func TestSetScopeInventoryForTest(t *testing.T) {
+	original := scopeInventory
+	expected := inventory{clusters: clusters, namespaces: namespaces}
+
+	t.Run("serves the given clusters and namespaces", func(it *testing.T) {
+		SetScopeInventoryForTest(it, clusters, namespaces)
+		require.NotSame(it, original, scopeInventory)
+		result, err := scopeInventory.get(it.Context())
+		require.NoError(it, err)
+		require.Equal(it, expected, result)
+
+		// Requests within the cache lifetime serve the same snapshot.
+		result, err = scopeInventory.get(it.Context())
+		require.NoError(it, err)
+		require.Equal(it, expected, result)
+
+		// An expired cache must reload from the test data, not the stores.
+		scopeInventory.refreshedAt = time.Now().Add(-scopeInventoryLifetime)
+		result, err = scopeInventory.get(it.Context())
+		require.NoError(it, err)
+		require.Equal(it, expected, result)
+	})
+
+	require.Same(t, original, scopeInventory, "test cleanup must restore the original inventory")
+
+	t.Run("feeds the built-in scope checker", func(it *testing.T) {
+		SetScopeInventoryForTest(it, clusters, namespaces)
+		roles := []permissions.ResolvedRole{role(allResourcesView, withAccessTo1Namespace())}
+		scc, err := NewBuiltInScopeChecker(it.Context(), roles)
+		require.NoError(it, err)
+		ctx := sac.WithGlobalAccessScopeChecker(it.Context(), scc)
+		allowed := sac.ForResource(resources.Deployment).ScopeChecker(ctx, storage.Access_READ_ACCESS,
+			sac.ClusterScopeKey(firstClusterID), sac.NamespaceScopeKey(firstNamespaceName)).IsAllowed()
+		require.True(it, allowed)
+		allowed = sac.ForResource(resources.Deployment).ScopeChecker(ctx, storage.Access_READ_ACCESS,
+			sac.ClusterScopeKey(firstClusterID), sac.NamespaceScopeKey(secondNamespaceName)).IsAllowed()
+		require.False(it, allowed)
+	})
+
+	require.Same(t, original, scopeInventory, "test cleanup must restore the original inventory")
+}
+
 func TestScopeInventoryLabelRevocation(t *testing.T) {
 	namespace := &storage.NamespaceMetadata{
 		Id: "namespace", Name: firstNamespaceName, ClusterId: firstClusterID,
